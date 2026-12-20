@@ -89,6 +89,51 @@ class SnapshotCodecTests(unittest.TestCase):
 
 
 class PublishTests(unittest.TestCase):
+    def test_sticky_should_reuse_current_guidance_and_preserve_pinned_locations(self):
+        transport = FakeTransport()
+        original = dict(finding(), guidance="Old advice")
+        publish_once(transport, [original])
+        transport.head_sha = NEW_HEAD
+        moved = dict(original, guidance="New advice", line=10)
+        extra = dict(moved, path="other.rs")
+
+        publish_once(transport, [moved, extra], revision=NEW_HEAD)
+
+        body = sticky_body(transport)
+        self.assertEqual(body.count("New advice"), 1)
+        self.assertNotIn("Old advice", body)
+        self.assertIn(f"blob/{HEAD}/src/lib.rs#L3", body)
+        self.assertIn(f"blob/{NEW_HEAD}/other.rs#L10", body)
+        state = sticky_publish.decode_state(body)
+        self.assertTrue(all("guidance" not in e["record"] for e in state["findings"]))
+
+    def test_sticky_should_count_locations_not_guidance_when_truncated(self):
+        records = [dict(finding(line=i), guidance="Example.\n" * 100) for i in range(1, 21)]
+        entries = [finding_compare.entry(r, HEAD) for r in records]
+        full, _ = sticky_publish.render_sticky(entries, HEAD, SERVER, REPOSITORY)
+
+        body, state = sticky_publish.render_sticky(entries, HEAD, SERVER, REPOSITORY,
+                                                  budget=len(full) - 500)
+
+        self.assertFalse(state["overflow"])
+        self.assertEqual(body.count("<summary>Guidance</summary>"), 1)
+        self.assertEqual(body.count("</details>"), 1)
+        self.assertGreater(hidden_count(body), 0)
+        self.assertEqual(hidden_count(body) + body.count("#L"), len(records))
+        self.assertLessEqual(len(body), len(full) - 500)
+
+    def test_sticky_should_show_all_locations_when_only_snapshot_overflows(self):
+        records = [dict(finding(line=i), guidance="Shared advice.") for i in range(1, 251)]
+        entries = [finding_compare.entry(r, HEAD) for r in records]
+
+        body, state = sticky_publish.render_sticky(entries, HEAD, SERVER, REPOSITORY)
+
+        self.assertTrue(state["overflow"])
+        self.assertEqual(body.count("Shared advice."), 1)
+        self.assertEqual(body.count("#L"), len(records))
+        self.assertNotIn("truncated", body)
+        self.assertEqual(hidden_count(body), 0)
+
     def test_sticky_should_show_raw_messages_for_multiple_findings(self):
         transport = FakeTransport()
         warning = finding(severity="warning", message="src/lib.rs: First. Second;")

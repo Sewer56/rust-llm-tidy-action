@@ -30,6 +30,29 @@ def render(records):
 
 
 class JsonTableTests(unittest.TestCase):
+    def test_report_should_group_only_matching_guidance_within_a_severity(self):
+        rust = dict(finding(line=3, item_name="load"), guidance="Use `///`.\n\n```rust\n/// Load.\n```")
+        csharp = dict(finding(path="Store.cs"), guidance="Use `<summary>`.")
+
+        out = render([rust, csharp, dict(rust, line=8, item_name="save")])
+
+        self.assertEqual(out.count("[`DOC001`]"), 2)
+        self.assertEqual(out.count(rust["guidance"]), 1)
+        self.assertEqual(out.count(csharp["guidance"]), 1)
+        self.assertLess(out.index("src/lib.rs:8"), out.index("Store.cs"))
+        self.assertIn("(load)", out)
+        self.assertIn("(save)", out)
+
+    def test_custom_guidance_should_keep_untrusted_content_literal(self):
+        record = dict(finding(code="SYM", title="Review", item_name="`\n# heading"),
+                      guidance="Keep this.\n</details>\n```")
+
+        out = render([record])
+
+        self.assertIn("    </details>\n    ```", out)
+        self.assertEqual(out.splitlines().count("</details>"), 1)
+        self.assertNotIn("\n# heading", out)
+
     def test_reminders_should_render_separately_after_hints(self):
         records = [finding(severity="reminder", code="SYM001"),
                    finding(severity="hint")]

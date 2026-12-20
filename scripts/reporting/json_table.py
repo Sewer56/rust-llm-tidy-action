@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Render the action's PR comment from rust-llm-tidy JSON output.
 
-Reads the JSON array of records that `rust-llm-tidy --output-mode json`
-writes (the file path is the argument) and renders Markdown:
-`render` returns the text for callers, `main` prints it.
+`render` reads a file from `rust-llm-tidy --output-mode json` and returns
+Markdown. `main` prints it.
 
 - Findings: group errors, warnings, hints, and reminders separately.
-- Bullets: show each finding's code, title, `path:line` location, and message.
-  The code links to the docs lints table (`LINT_CODES_URL`).
-- Guidance: split later message sentences into sub-bullets for readability.
+- Group findings with shared guidance by code, title and Markdown.
+  Keep older CLI records without guidance in their original format.
 - Hints: show suggestions to investigate in a separate trailing section.
 - Reminders: note their default changed-line scope in a separate section.
 - AI reminders: collapse their section in a `<details>` block, so a human
@@ -25,10 +23,8 @@ Link text and destination are escaped so an untrusted repo path cannot
 inject markdown into the comment body. Change records without a line
 (table and link fixes) show `-` in the Changes table.
 
-Change-table cells derived from unconstrained source text (the change
-message) have their pipes turned into `&#124;` entities so they cannot
-split a table cell or inject content into the PR comment body; other
-fields are rendered as-is.
+Replace pipes in change messages with `&#124;` to keep each message in
+one table cell.
 
 Prints nothing when the file is missing, unparseable, or contains no
 records. The caller then falls back to its plain file list.
@@ -72,10 +68,8 @@ def fmt_line(raw):
 def escape_link_text(text):
     """Make text safe as markdown link text.
 
-    Repo file paths are attacker-controlled (PR authors name files), so
-    `]`/`[`/`\\` and control characters (newline smuggles line structure)
-    are removed or escaped before the path enters the `[...]` link span;
-    otherwise a crafted path injects markdown into the bot comment.
+    PR authors control file names. Strip control characters and escape
+    brackets and backslashes so a path cannot break out of the link.
     """
     text = "".join(ch for ch in text if ch >= " ")
     return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
@@ -131,6 +125,13 @@ def escape_details_markup(text):
     return _DETAILS_DELIMITER.sub("&lt;", text)
 
 
+def code_span(text):
+    """Keep source text on one line and use a longer delimiter than its backticks."""
+    text = " ".join(text.splitlines())
+    ticks = "`" + max(re.findall(r"`+", text), key=len, default="")
+    return f"{ticks} {text} {ticks}"
+
+
 def finding_lines(record, base=None):
     """Markdown lines for one lint finding: bullet, summary, sub-bullets."""
     code = record.get("code", "")
@@ -155,6 +156,56 @@ def finding_lines(record, base=None):
     lines.append(f"  {summary}")
     lines.extend(f"  - {part}" for part in guidance)
     return [escape_details_markup(line) for line in lines]
+
+
+def grouped_bullets(findings, *, sticky=False):
+    """Return one bullet per location, attaching guidance to the first one.
+
+    Each (record, blob base) keeps its own revision. Keeping the whole
+    disclosure with its first bullet lets the sticky budget cut between
+    findings without splitting Markdown or miscounting hidden locations.
+    """
+    groups = {}
+    bullets = []
+    for record, base in findings:
+        guidance = record.get("guidance")
+        if not guidance:
+            lines = finding_lines(record, base)
+            if sticky:
+                message = str(record.get("message", ""))
+                raw = "\n".join("      " + line for line in message.split("\n"))
+                bullets.append(lines[0] + "\n\n" + raw + "\n")
+            else:
+                bullets.append("\n".join(lines))
+            continue
+
+        code = record.get("code", "")
+        key = (code, record.get("title") or code, guidance)
+        groups.setdefault(key, []).append((record, base))
+
+    for (code, title, guidance), group in groups.items():
+        # Configurable rules can contain arbitrary repository text, including
+        # unbalanced fences. Keep it literal inside the generated wrapper.
+        advice = guidance.strip()
+        if code in ("SYM", "TEXT009"):
+            title = code_span(title)
+            advice = "\n".join("    " + line for line in advice.splitlines())
+        else:
+            advice = escape_details_markup(advice)
+
+        heading = f"#### [`{code}`]({LINT_CODES_URL}) {title} ({len(group)})"
+        prefix = (f"\n{escape_details_markup(heading)}\n\n<details>\n"
+                  f"<summary>Guidance</summary>\n\n{advice}\n\n</details>\n\n")
+        for record, base in group:
+            where = location(record.get("path", ""), record.get("line"), base)
+            message = str(record.get("message", ""))
+            if record.get("item_name"):
+                message += f" ({record['item_name']})"
+
+            bullets.append(f"{prefix}- {escape_details_markup(where)}: {code_span(message)}")
+            prefix = ""
+
+    return bullets
 
 
 def counts_line(errors, warnings, hints, reminders, ai_reminders, changes):
@@ -203,9 +254,8 @@ def render(json_path):
             out.append(f"<summary>{header}</summary>")
         else:
             out.append(f"### {header}")
-        for record in group:
-            out.append("")
-            out.extend(finding_lines(record))
+        out.append("")
+        out.extend(grouped_bullets((record, None) for record in group))
         if collapsed:
             out.append("")
             out.append("</details>")

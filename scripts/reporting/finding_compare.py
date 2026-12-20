@@ -6,7 +6,7 @@ This module compares that snapshot with a new scan:
 
 - Identity: severity, code, path, message, item kind, and item name
 - Location: changing only the line number does not count as a new finding.
-- Presentation: changing only the title does not count as a new finding.
+- Presentation: title and shared guidance changes do not count as new findings.
 - Duplicates: two identical findings count twice; fixing one clears only one.
 - Message changes: a changed message clears the old finding and adds a new one.
 
@@ -14,14 +14,13 @@ This module compares that snapshot with a new scan:
 """
 
 import json
-from collections import Counter
+from collections import defaultdict, deque
 
 # Lint-finding severities the report tracks. Change records
 # (`severity: "success"`) and unknown severities never enter comparisons.
 FINDING_SEVERITIES = ("error", "warning", "hint", "reminder", "ai_reminder")
 
-# Identity fields: everything a finding reports except its line (location
-# moves are not changes) and its title (presentation only).
+# Location shifts and presentation changes are not new findings.
 _IDENTITY_FIELDS = ("severity", "code", "path", "message", "item_kind", "item_name")
 
 
@@ -65,30 +64,24 @@ def merge_state(old_entries, records, revision):
     """Split findings into `(retained, added, cleared)`, preserving duplicate counts.
 
     Outputs:
-    - `retained`: matching stored entries, with original records and revisions
+    - `retained`: current records, with original line numbers and revisions
     - `added`: new records paired with `revision`
     - `cleared`: stored entries with no remaining match
     """
-    old_ids = Counter(identity(e["record"]) for e in old_entries)
-    new_ids = Counter(identity(r) for r in records)
-
-    # Keep as many copies of each finding as both scans contain.
-    keep = old_ids & new_ids
-    retained, cleared = [], []
+    old = defaultdict(deque)
     for stored in old_entries:
-        key = identity(stored["record"])
-        if keep.get(key):
-            keep[key] -= 1
-            retained.append(stored)
-        else:
-            cleared.append(stored)
+        old[identity(stored["record"])].append(stored)
 
-    # Report only copies beyond the previously published count as additions.
-    add_left = new_ids - old_ids
-    added = []
+    retained, added = [], []
     for record in records:
-        key = identity(record)
-        if add_left.get(key):
-            add_left[key] -= 1
+        matches = old.get(identity(record))
+        if not matches:
             added.append(entry(record, revision))
+            continue
+
+        stored = matches.popleft()
+        pinned = dict(record, line=stored["record"].get("line"))
+        retained.append(entry(pinned, stored["revision"]))
+
+    cleared = [stored for matches in old.values() for stored in matches]
     return retained, added, cleared

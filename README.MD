@@ -260,34 +260,48 @@ failure comments.
 
 #### Sticky findings report
 
-Updated in place when findings change, including on successful runs.
-Unchanged findings retain their original commit links.
-Example preview (file locations are illustrative):
+Unchanged findings keep their original commit links.
+Only added or cleared findings trigger a follow-up.
 
-> ## rust-llm-tidy: current findings
->
-> 1 error, 1 warning.
->
-> ### Errors
-> - **[`DOC002`][lints-docs] missing `# Errors` section** - `src/main.rs:12`
->
-> ### Warnings
-> - **[`DOC008`][lints-docs] long line** - `src/lib.rs:9`
+<blockquote>
 
-AI reminders render in a collapsed section:
+## rust-llm-tidy: current findings
 
-```markdown
+4 warnings.
+
+### Warnings
+
+#### [`TEXT004`][lints-docs] header opener shape (2)
+
 <details>
-<summary>Reminders for AI Language Models</summary>
+<summary>Guidance</summary>
 
-- **[`TEXT007`](https://github.com/Sewer56/rust-llm-tidy/blob/main/docs/lints.md#codes) passive construction** -
-  [src/lib.rs:31](<<repo>/blob/<sha>/src/lib.rs#L31>)
+Keep the opening paragraph short and focused on the purpose.
 
 </details>
-```
 
-Added or cleared findings get a follow-up; unchanged results stay quiet.
-Clearing all findings shows "No current findings."
+- [README.MD:167][opener]: `opener paragraph is 222 chars long; maximum is 160.`
+- [scripts/sticky_publish.py:489][sticky-489]:
+  `opener paragraph is 187 chars long; maximum is 160.`
+
+#### [`TEXT003`][lints-docs] long sentence (2)
+
+<details>
+<summary>Guidance</summary>
+
+Split this sentence where the idea changes.
+Keep sentences to 25 words or fewer.
+
+</details>
+
+- [scripts/sticky_publish.py:155][sticky-155]: `sentence is 32 words long.`
+- [scripts/sticky_publish.py:489][sticky-489]: `sentence is 27 words long.`
+
+</blockquote>
+
+[opener]: https://github.com/Sewer56/rust-llm-tidy-action/blob/987a83619794b4c30f05cbd03c6e1498388b8be0/README.MD#L167
+[sticky-155]: https://github.com/Sewer56/rust-llm-tidy-action/blob/987a83619794b4c30f05cbd03c6e1498388b8be0/scripts/sticky_publish.py#L155
+[sticky-489]: https://github.com/Sewer56/rust-llm-tidy-action/blob/987a83619794b4c30f05cbd03c6e1498388b8be0/scripts/sticky_publish.py#L489
 
 #### Per-run comments
 

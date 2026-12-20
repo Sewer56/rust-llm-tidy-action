@@ -2,7 +2,7 @@
 """Maintain a PR findings report and post summaries of changes.
 
 The "sticky" report is a comment updated in place, not recreated every run.
-It groups findings by severity and shows their full messages as literal text.
+It groups findings by severity and shows shared guidance once per lint.
 It also stores a hidden snapshot for the next comparison.
 
 AI reminder findings stay collapsed in a `Reminders for AI Language Models`
@@ -83,8 +83,8 @@ _REVISION = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
 _TRUNCATED_NOTE = "- … and {count} more not shown (report size budget)"
 _OVERFLOW_NOTE = (
-    "> Report budget exceeded: the list below is truncated, and the next run"
-    " re-baselines without a change report."
+    "> Report budget exceeded: the comparison snapshot didn't fit."
+    " The next run starts a new baseline without a change report."
 )
 
 
@@ -215,24 +215,18 @@ REMINDER_NOTE = (
 
 
 def _sections(entries, server_url, repository):
-    """Group complete findings by severity, with raw messages as code blocks."""
+    """Group complete findings by severity and lint, keeping pinned links."""
     grouped = {severity: [] for severity, _ in json_table.FINDING_SECTIONS}
     for stored in entries:
         severity = stored["record"].get("severity")
         if severity in grouped:
-            record = stored["record"]
-            message = str(record.get("message", ""))
-            # Indented code keeps message text literal, including fences and HTML.
-            raw = "\n".join("      " + line for line in message.split("\n"))
-            grouped[severity].append(
-                _bullet(record, stored["revision"], server_url, repository)
-                + "\n\n" + raw + "\n"
-            )
+            base = f"{server_url.rstrip('/')}/{repository}/blob/{stored['revision']}/"
+            grouped[severity].append((stored["record"], base))
 
     return [
         (
             "Reminders\n\n" + REMINDER_NOTE + "\n" if severity == "reminder" else header,
-            grouped[severity],
+            json_table.grouped_bullets(grouped[severity], sticky=True),
             severity == json_table.COLLAPSED_SEVERITY,
         )
         for severity, header in json_table.FINDING_SECTIONS
@@ -243,15 +237,22 @@ def _sections(entries, server_url, repository):
 def render_sticky(entries, revision, server_url, repository, budget=MAX_COMMENT_CHARS):
     """Body and state for the sticky comment, bounded to `budget` chars.
 
-    Falls back to an explicit overflow state when the full snapshot
-    cannot fit; visible bullets are truncated to whatever budget the
-    snapshot leaves, with the counts line always exact.
+    Save an overflow marker if the full snapshot won't fit.
+    Show as many locations as the remaining budget allows, with exact counts.
     """
+    # Guidance is presentation only. A later scan supplies it again, so it
+    # need not consume the hidden snapshot budget for every occurrence.
+    snapshot = []
+    for stored in entries:
+        record = stored["record"].copy()
+        record.pop("guidance", None)
+        snapshot.append(finding_compare.entry(record, stored["revision"]))
+
     state = {
         "schema": SCHEMA_VERSION,
         "revision": revision,
         "overflow": False,
-        "findings": entries,
+        "findings": snapshot,
     }
     body = _sticky_body(entries, state, False, server_url, repository, budget)
     if len(body) <= budget:
@@ -383,10 +384,8 @@ def publish(transport, repository, pr, revision, records, server_url, logins,
             budget=MAX_COMMENT_CHARS, max_pages=COMMENT_PAGES):
     """Publish current findings; returns a summary dict for logs/tests.
 
-    Never raises for delivery problems: those surface as `status`
-    `"failed"` (or `delta_failed`) so callers can warn without changing
-    the job outcome. `records` must already be a validated record list;
-    `None` (failed collection) skips publication entirely.
+    Delivery errors set `status` to `"failed"` or set `delta_failed`.
+    Pass validated records or `None` to skip publication after a failed scan.
     """
     summary = {
         "status": "noop",
